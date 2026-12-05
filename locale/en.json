@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Engineering craft suite",
-    "description": "In-DSH engineering workflow: stage gates, handoff artifacts, project memory, and an ordered six-role subagent pipeline.",
+    "description": "In-DSH engineering workflow: stage gates, handoff artifacts, project memory, and an ordered six-role subagent pipeline. Project memory and state support both local directories and @alias:/remote/path roots, read and written via ssh-cli / dshSsh / adb drivers without depending on third-party plugins.",
     "detail": "docs/DETAIL.md"
   },
   "panel": {

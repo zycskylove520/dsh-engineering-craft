@@ -24,25 +24,37 @@ export function isPosixLabel(input) {
   return typeof input === 'string' && input.startsWith('/') && !input.startsWith('//')
 }
 
-/** 为该标签挑选路径模块（标签形态）。 */
-export function pathFor(input) {
-  return isPosixLabel(input) ? posix : nativePath
+/** 是否远程工程标签（@别名:/posix/path 或 @adb:serial:/path）。远程标签一律按绝对标签处理，
+ *  不可被 resolveAllowedRoot 当相对路径拼到 cwd 上（实测会把 @T4服务器:/yitu 拼成 <cwd>\@T4服务器:\yitu）。 */
+export function isRemoteLabel(input) {
+  return typeof input === 'string' && /^@[^:]+:.*/.test(input.trim())
 }
 
-/** 按标签形态 resolve+normalize（POSIX 标签保持 / 开头，不被加盘符）。 */
+/** 为该标签挑选路径模块（标签形态）。远程标签按 POSIX 形态，保持 @别名:/... 原样。 */
+export function pathFor(input) {
+  return isPosixLabel(input) || isRemoteLabel(input) ? posix : nativePath
+}
+
+/** 按标签形态 resolve+normalize（POSIX 标签保持 / 开头，远程标签原样保留，不被加盘符）。 */
 export function resolveFor(input) {
+  if (isRemoteLabel(input)) return String(input).trim()
   const p = pathFor(input)
   return p.resolve(p.normalize(input))
 }
 
-/** 按标签形态判断绝对路径。 */
+/** 按标签形态判断绝对路径（远程标签恒为绝对标签）。 */
 export function isAbsoluteFor(input) {
+  if (isRemoteLabel(input)) return true
   return pathFor(input).isAbsolute(input)
 }
 
-/** 按标签形态 join。 */
+/** 按标签形态 join。只要任一参数是远程标签，就整条按 POSIX join——
+ *  否则 joinFor('tmp','file.md') 在 Windows 会产出 tmp\file.md，
+ *  再拼到远程根上就成畸形路径（实测远端写出 tmp\file.md 而非 tmp/file.md）。 */
 export function joinFor(root, ...parts) {
-  return pathFor(root).join(root, ...parts)
+  const remote = isRemoteLabel(root) || parts.some((p) => isRemoteLabel(p))
+  const p = remote ? posix : pathFor(root)
+  return p.join(root, ...parts)
 }
 
 /** 按标签形态 dirname。 */

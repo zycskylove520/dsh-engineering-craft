@@ -13,6 +13,7 @@ import { ECO_TOOLS, ecGate } from './tools.js'
 import { registerEcCommand, runEcCommand } from './command.js'
 import { readActiveRoot } from './active-root.js'
 import { metricsAction } from './metrics.js'
+import { configureBackend } from './fs-backend.js'
 
 /** 插件自己那棵树（optionalDependencies 装出来的那份），用模块位置算，不依赖 cwd。 */
 const SELF_MODULES = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', '@deepseek-ai')
@@ -181,6 +182,13 @@ export function apply(ctx, config) {
   // Config 阈值注入形态 B 默认（纯内存）；tools/command 经 EcGate.nextRole 统一读取。
   if (config?.thresholds) setRoleDefaults({ thresholds: config.thresholds })
 
+  // 远程后端：一律走 DSH 原生 ctx.subprocess 服务起 ssh / adb 进程。
+  // 不依赖任何第三方插件——任何端的 DSH（Desktop/Web/各平台）只要挂载了
+  // 自带的 subprocess provider（base bundle 默认有），本插件就能远程读写。
+  let subprocess = null
+  try { if (typeof ctx.get === 'function') subprocess = ctx.get('subprocess') || null } catch { /* 服务缺失 */ }
+  configureBackend({ subprocess })
+
   const defineTool = hostDeps.defineTool
   // 四个工具统一注册；单个工具注册失败只降级、不阻断整插件激活（评审 H-05）。
   // defineTool 的 schema 校验与 ctx.tools.register 都可能抛，逐个 try/catch。
@@ -294,15 +302,15 @@ export function apply(ctx, config) {
   const resolveRoot = (input) => resolveAllowedRoot(input)
 
   /** POST action 的业务分发：与 /ec 命令共用门逻辑，人拍板动作保持用户专属。 */
-  const runAction = (body) => {
+  const runAction = async (body) => {
     const root = resolveRoot(body.projectRoot)
     if (!root) return { ok: false, error: { code: 'INVALID_INPUT', message: 'projectRoot 是空标签' } }
-    if (body.kind === 'next-role') return { ok: true, ...ecGate.nextRole(root) }
+    if (body.kind === 'next-role') return { ok: true, ...await ecGate.nextRole(root) }
     if (body.kind === 'metrics') return metricsAction({ action: 'list', limit: body.limit ?? 20, projectRoot: root })
     if (body.kind === 'gate' || body.kind === 'confirm-gate') {
       const gate = String(body.gate ?? '').toUpperCase()
       if (gate === 'G3') {
-        return ecGate.confirmG3(root, { command: String(body.command ?? ''), outputDigest: String(body.outputDigest ?? '') })
+        return await ecGate.confirmG3(root, { command: String(body.command ?? ''), outputDigest: String(body.outputDigest ?? '') })
       }
       if (body.userConfirmed !== true) {
         return { ok: false, error: { code: 'NOT_USER_CONFIRMED', message: '须由确认卡点过（userConfirmed=true）', details: { gate } } }
@@ -310,9 +318,9 @@ export function apply(ctx, config) {
       // 人拍板确认卡有「退回」按钮：decision=reject 时不得放行门、不得推进阶段。
       // 旧实现忽略 decision，点「退回」与点「确认」等价，语义反转（BUG-04）。
       if (body.decision === 'reject') {
-        const state = ecGate.read(root)
+        const state = await ecGate.read(root)
         try {
-          metricsAction({ action: 'record', gate, outcome: '拦住', missing: '人拍板退回', disposition: '下游退回修订', projectRoot: root })
+          await metricsAction({ action: 'record', gate, outcome: '拦住', missing: '人拍板退回', disposition: '下游退回修订', projectRoot: root })
         } catch { /* 度量是旁路，写失败不影响打回语义 */ }
         return {
           ok: true, decision: 'reject', gate,
@@ -320,13 +328,13 @@ export function apply(ctx, config) {
           gates: Object.fromEntries(Object.entries(state.gates).map(([g, v]) => [g, v.passed])),
         }
       }
-      return ecGate.confirmGate(root, gate, {})
+      return await ecGate.confirmGate(root, gate, {})
     }
     if (body.kind === 'go-no-go') {
       if (body.userConfirmed !== true) {
         return { ok: false, error: { code: 'NOT_USER_CONFIRMED', message: 'go/no-go 只能由人拍板', details: {} } }
       }
-      const state = ecGate.read(root)
+      const state = await ecGate.read(root)
       // 门序一致性：go/no-go 是评审后的发布拍板，须评审交接物齐或已进入 delivery，
       // 否则全新项目可一步跳到 release（评审 H-03）。
       const pendingGate = pendingConfirmOf(state)?.gate
@@ -338,7 +346,7 @@ export function apply(ctx, config) {
       state.updatedAt = Date.now()
       try {
         // write() 只返回落盘路径（字符串），不可展开；响应要带 EcState 摘要与门状态。
-        ecGate.write(state, root)
+        await ecGate.write(state, root)
         return {
           ok: true, decision: state.releaseDecision,
           stage: state.stage,
@@ -358,7 +366,7 @@ export function apply(ctx, config) {
       const opts = {}
       if (body.capabilities && typeof body.capabilities === 'object') opts.capabilities = body.capabilities
       if (body.thresholds && typeof body.thresholds === 'object') opts.thresholds = body.thresholds
-      return runEcCommand(line, root, opts)
+      return await runEcCommand(line, root, opts)
     }
     return { ok: false, error: { code: 'INVALID_INPUT', message: `未知 action kind ${body.kind}` } }
   }
@@ -395,8 +403,8 @@ export function apply(ctx, config) {
           const input = url.searchParams.get('projectRoot')
           const root = resolveRoot(input)
           if (!root) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_INPUT', message: 'projectRoot 是空标签或未传' } })
-          const state = ecGate.read(root)
-          const next = ecGate.nextRole(root)
+          const state = await ecGate.read(root)
+          const next = await ecGate.nextRole(root)
           return sendJson(res, 200, {
             ...state,
             nextRole: next.role ?? null,
@@ -410,7 +418,7 @@ export function apply(ctx, config) {
           if (body.__invalidJson) {
             return sendJson(res, 400, { ok: false, error: { code: 'INVALID_JSON', message: '请求体须为合法 JSON 对象' } })
           }
-          const result = runAction(body)
+          const result = await runAction(body)
           return sendJson(res, result.ok ? 200 : 400, safe(result))
         }
         return sendJson(res, 404, { ok: false, error: `unknown ${req.method} ${url.pathname}` })

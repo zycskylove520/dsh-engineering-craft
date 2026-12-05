@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "工程工艺套件",
-    "description": "DSH 内工程流程：阶段门、交接物、工程记忆，以及按序协作的六岗位 subagent 流水线。",
+    "description": "DSH 内工程流程：阶段门、交接物、工程记忆，以及按序协作的六岗位 subagent 流水线。工程记忆与状态支持本地目录和 @别名:/远端路径 两种落点，远程经 ssh-cli / dshSsh / adb 驱动读写，不依赖第三方插件。",
     "detail": "docs/DETAIL.md"
   },
   "panel": {

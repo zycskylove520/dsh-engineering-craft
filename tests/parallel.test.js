@@ -118,12 +118,12 @@ describe('形态 B 透传 · gate-service / ec_stage / /ec', () => {
   after(() => { for (const r of madeRoots) { try { rmSync(r, { recursive: true, force: true }) } catch { /* 清理失败不影响测试结论 */ } } })
   const tool = ECO_TOOLS.find((t) => t.name === 'ec_stage')
 
-  test('gate-service.nextRole 透传 opts：关能力门得形态 A，默认得形态 B', () => {
+  test('gate-service.nextRole 透传 opts：关能力门得形态 A，默认得形态 B', async () => {
     const root = freshRoot()
     const gate = new EcGate()
-    gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
-    assert.deepEqual(gate.nextRole(root, { capabilities: { subagent: false } }), { role: 'developer' })
-    const b = gate.nextRole(root)
+    await gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
+    assert.deepEqual(await gate.nextRole(root, { capabilities: { subagent: false } }), { role: 'developer' })
+    const b = await gate.nextRole(root)
     assert.equal(b.mode, 'B')
     assert.deepEqual(b.roles, ['P1', 'P2'])
   })
@@ -131,7 +131,7 @@ describe('形态 B 透传 · gate-service / ec_stage / /ec', () => {
   test('ec_stage next-role 透传 opts；query 输出带 mode/parallelRoles', async () => {
     const root = freshRoot()
     const gate = new EcGate()
-    gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
+    await gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
     const a = await tool.execute({ mode: 'next-role', projectRoot: root, capabilities: { subagent: false } })
     assert.deepEqual(a, { ok: true, role: 'developer' })
     const q = await tool.execute({ mode: 'query', projectRoot: root })
@@ -139,39 +139,39 @@ describe('形态 B 透传 · gate-service / ec_stage / /ec', () => {
     assert.deepEqual(q.parallelRoles, ['P1', 'P2'])
   })
 
-  test('Config 阈值默认注入：设默认 3 → 形态 A；显式传 2 → 形态 B；调用方 opts 优先', () => {
+  test('Config 阈值默认注入：设默认 3 → 形态 A；显式传 2 → 形态 B；调用方 opts 优先', async () => {
     const root = freshRoot()
     const gate = new EcGate()
-    gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
+    await gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
     const original = getRoleDefaults()
     try {
       setRoleDefaults({ thresholds: { minFilesForParallel: 3 } })
-      assert.deepEqual(gate.nextRole(root), { role: 'developer' })
-      assert.equal(runEcCommand('/ec next', root).mode, 'A')
+      assert.deepEqual(await gate.nextRole(root), { role: 'developer' })
+      assert.equal((await runEcCommand('/ec next', root)).mode, 'A')
       // 显式 opts 覆盖 Config 默认。
-      assert.equal(gate.nextRole(root, { thresholds: { minFilesForParallel: 2 } }).mode, 'B')
-      assert.equal(runEcCommand('/ec next', root, { thresholds: { minFilesForParallel: 2 } }).mode, 'B')
+      assert.equal((await gate.nextRole(root, { thresholds: { minFilesForParallel: 2 } })).mode, 'B')
+      assert.equal((await runEcCommand('/ec next', root, { thresholds: { minFilesForParallel: 2 } })).mode, 'B')
     } finally {
       setRoleDefaults(original)
     }
   })
 
-  test('/ec next 与 status 透传 opts 并输出 mode/parallelRoles', () => {
+  test('/ec next 与 status 透传 opts 并输出 mode/parallelRoles', async () => {
     const root = freshRoot()
     const gate = new EcGate()
-    gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
-    const a = runEcCommand('/ec next', root, { capabilities: { subagent: false } })
+    await gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
+    const a = await runEcCommand('/ec next', root, { capabilities: { subagent: false } })
     assert.equal(a.mode, 'A')
     assert.deepEqual(a.parallelRoles, [])
-    const b = runEcCommand('/ec next', root)
+    const b = await runEcCommand('/ec next', root)
     assert.equal(b.mode, 'B')
     assert.deepEqual(b.parallelRoles, ['P1', 'P2'])
-    const s = runEcCommand('/ec status', root)
+    const s = await runEcCommand('/ec status', root)
     assert.equal(s.mode, 'B')
     assert.deepEqual(s.parallelRoles, ['P1', 'P2'])
   })
 
-  test('生产接线：apply(ctx, config) 把 Config.thresholds 注入 roleDefaults', () => {
+  test('生产接线：apply(ctx, config) 把 Config.thresholds 注入 roleDefaults', async () => {
     // 覆盖 index.js:180 这一行——删掉它本测试必须变红（审计发现的缺口）。
     const original = getRoleDefaults()
     const stub = {
@@ -185,9 +185,9 @@ describe('形态 B 透传 · gate-service / ec_stage / /ec', () => {
       assert.equal(getRoleDefaults().thresholds.minFilesForParallel, 7)
       const root = freshRoot()
       const gate = new EcGate()
-      gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
+      await gate.write({ ...developerState(twoDisjointUnits()), projectRoot: root })
       // 默认阈值 7 > 2 单元 → 形态 A（无 roles 字段）；证明生产接线生效。
-      const routed = gate.nextRole(root)
+      const routed = await gate.nextRole(root)
       assert.equal(routed.role, 'developer')
       assert.equal(routed.roles, undefined)
     } finally {

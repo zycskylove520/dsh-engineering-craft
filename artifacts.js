@@ -4,9 +4,9 @@
  * 落盘/校验成功后按 CONTRACT §9 把路径指针登记进 EcState；登记回调由调用方注入，
  * 避免反向 import tools.js 造成 ESM 循环（artifacts ← tools 的既有依赖方向不变）。
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { ecError, safePathWithin, ARTIFACT_FILES } from './gate-service.js'
 import { dirnameFor, joinFor } from './ec-path.js'
+import { backendReadFile, backendWriteFile, backendExists, backendMkdir } from './fs-backend.js'
 
 /**
  * 执行产物默认目录（对齐 skill：所有交接物统一落 .project_memory/tmp/，不散落项目根）。
@@ -47,9 +47,9 @@ const TEMPLATES = Object.freeze({
  * @param {string} kind ArtifactKey
  * @returns {null|object} null=登记成功或无需登记；否则 EcError
  */
-function registerPointer(args, safe, kind) {
+async function registerPointer(args, safe, kind) {
   if (typeof args.update !== 'function') return null
-  const r = args.update({ artifact: kind, path: safe })
+  const r = await args.update({ artifact: kind, path: safe })
   if (r && r.ok === false) return r.error
   return null
 }
@@ -62,7 +62,7 @@ function registerPointer(args, safe, kind) {
  * @returns {{ok: true, kind: string, path: string, status: 'created'|'exists'|'valid'|'invalid', missingFields: string[]}
  *          |{ok: false, error: {code: string, message: string, details: object}}} Result
  */
-export function artifactAction(args) {
+export async function artifactAction(args) {
   const kind = String(args?.kind ?? '')
   if (!Object.hasOwn(ARTIFACT_FILES, kind)) {
     return { ok: false, error: ecError('INVALID_INPUT', `未知交接物类型 ${kind}`, { kind }) }
@@ -86,34 +86,34 @@ export function artifactAction(args) {
       `交接物必须落在 .project_memory/tmp/ 内（不散落项目根）：${rawPath}`, { path: rawPath, tmpRoot }) }
   }
   if (args.action === 'create') {
-    if (existsSync(safe)) {
-      const err = registerPointer(args, safe, kind)
+    if (await backendExists(root, safe)) {
+      const err = await registerPointer(args, safe, kind)
       if (err) return { ok: false, error: err }
       return { ok: true, kind, path: safe, status: 'exists', missingFields: [] }
     }
     try {
-      mkdirSync(dirnameFor(safe), { recursive: true })
-      writeFileSync(safe, TEMPLATES[kind], 'utf8')
+      await backendMkdir(root, dirnameFor(safe))
+      await backendWriteFile(root, safe, TEMPLATES[kind])
     } catch (e) {
       return { ok: false, error: ecError('STORAGE_UNAVAILABLE', `模板落盘失败：${e?.message ?? e}`, { path: safe }) }
     }
-    const err = registerPointer(args, safe, kind)
+    const err = await registerPointer(args, safe, kind)
     if (err) return { ok: false, error: err }
     return { ok: true, kind, path: safe, status: 'created', missingFields: [] }
   }
   if (args.action === 'validate') {
-    if (!existsSync(safe)) {
+    if (!(await backendExists(root, safe))) {
       return {
         ok: true, kind, path: safe, status: 'invalid',
         missingFields: [`文件不存在：${ARTIFACT_FILES[kind]}`],
       }
     }
     let text = ''
-    try { text = readFileSync(safe, 'utf8') } catch (e) {
+    try { text = await backendReadFile(root, safe) } catch (e) {
       return { ok: false, error: ecError('STORAGE_UNAVAILABLE', `读取交接物失败：${e?.message ?? e}`, { path: safe }) }
     }
     // 文件已落盘即登记指针，与结构校验结果无关（幂等，保证"存在即指针"）。
-    const err = registerPointer(args, safe, kind)
+    const err = await registerPointer(args, safe, kind)
     if (err) return { ok: false, error: err }
     const missingFields = ARTIFACT_SCHEMA[kind].filter((field) => !text.includes(field))
     return { ok: true, kind, path: safe, status: missingFields.length ? 'invalid' : 'valid', missingFields }

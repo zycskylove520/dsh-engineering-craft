@@ -1,5 +1,6 @@
 # Runtime state (per-project engineering state, never commit)
 .engineering-craft/
+.ec-state/
 
 # Dependencies
 node_modules/

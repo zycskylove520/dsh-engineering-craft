@@ -4,9 +4,14 @@
  * 所有写操作集中在本模块，工具/命令只转发。路径按标签形态规范化，并做 projectRoot 内的防 .. 穿越校验。
  * 无旧路径/旧版本兼容：只读新路径、版本必须为 STATE_VERSION，否则报错。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { checkGate, nextRole, gatesBetween, DEFAULT_PIPELINE, STAGE_ORDER, GATE_TARGET_STAGE } from './rules.js'
 import { isAbsoluteFor, joinFor, dirnameFor, resolveFor, nativePath } from './ec-path.js'
+import {
+  backendReadFile, backendWriteFile, backendExists, backendMkdir,
+  backendRename, backendRm, backendReadDir,
+} from './fs-backend.js'
+import { parseRemoteRoot } from './remote-fs.js'
 
 /**
  * 状态目录名（相对 projectRoot）。
@@ -229,12 +234,12 @@ export default class EcGate {
    * @param {string} projectRoot 项目根绝对路径
    * @returns {object} EcState 快照（JSON；调用方不得 mutate）
    */
-  read(projectRoot) {
+  async read(projectRoot) {
     const file = statePathOf(projectRoot)
-    if (!existsSync(file)) return initialState(projectRoot)
+    if (!(await backendExists(projectRoot, file))) return initialState(projectRoot)
     let parsed
     try {
-      parsed = JSON.parse(readFileSync(file, 'utf8'))
+      parsed = JSON.parse(await backendReadFile(projectRoot, file))
     } catch (e) {
       // 坏 JSON 不能让裸 SyntaxError 穿透工具层；转成领域错误（STORAGE_UNAVAILABLE）。
       throw ecError('STORAGE_UNAVAILABLE', `state.json 解析失败：${file}（${e?.message ?? e}）`, { file })
@@ -287,17 +292,17 @@ export default class EcGate {
    * @param {string} [rootOverride] 显式项目根；缺省用 state.projectRoot（仅测试/内部调用）
    * @returns {string} state.json 绝对路径
    */
-  write(state, rootOverride) {
+  async write(state, rootOverride) {
     const root = normalizeProjectRoot(rootOverride ?? state.projectRoot)
     const file = statePathOf(root)
     const dir = joinFor(root, STATE_DIR_NAME)
-    mkdirSync(dir, { recursive: true })
+    await backendMkdir(root, dir)
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
     try {
-      writeFileSync(tmp, JSON.stringify({ ...state, projectRoot: root }, null, 2) + '\n', 'utf8')
-      renameSync(tmp, file)
+      await backendWriteFile(root, tmp, JSON.stringify({ ...state, projectRoot: root }, null, 2) + '\n')
+      await backendRename(root, tmp, file)
     } catch (e) {
-      try { if (existsSync(tmp)) rmSync(tmp, { force: true }) } catch { /* 清理失败不掩盖主错 */ }
+      try { if (await backendExists(root, tmp)) await backendRm(root, tmp) } catch { /* 清理失败不掩盖主错 */ }
       throw e
     }
     return file
@@ -310,27 +315,27 @@ export default class EcGate {
    * @param {string} projectRoot 项目根
    * @returns {{ok:true, value:{archived:string, state:object}}|{ok:false, error:object}} Result
    */
-  resetForNewTask(projectRoot) {
+  async resetForNewTask(projectRoot) {
     try {
       const root = normalizeProjectRoot(projectRoot)
       if (!root) return fail(ecError('INVALID_INPUT', 'projectRoot 是空标签', { projectRoot }))
       const dir = joinFor(root, STATE_DIR_NAME)
       const file = statePathOf(root)
       let archived = null
-      if (existsSync(file)) {
-        const text = readFileSync(file, 'utf8')
+      if (await backendExists(projectRoot, file)) {
+        const text = await backendReadFile(projectRoot, file)
         // 归档前校验：坏 state 不归档成垃圾，但仍允许重置（返回错误让上层决定是否修）。
         try { JSON.parse(text) } catch {
           return fail(ecError('STORAGE_UNAVAILABLE', `state.json 解析失败，无法归档：${file}`, { file }))
         }
         const historyDir = joinFor(dir, 'history')
-        mkdirSync(historyDir, { recursive: true })
+        await backendMkdir(projectRoot, historyDir)
         const stamp = new Date().toISOString().replace(/[:.]/g, '-')
         archived = joinFor(historyDir, `state-${stamp}.json`)
-        writeFileSync(archived, text, 'utf8')
+        await backendWriteFile(projectRoot, archived, text)
       }
       const fresh = initialState(root)
-      this.write(fresh, root)
+      await this.write(fresh, root)
       return ok({ archived, state: fresh })
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `开新任务重置失败：${e?.message ?? e}`, {}))
@@ -353,8 +358,8 @@ export default class EcGate {
    * @param {string} gateId G1|G2|G3
    * @returns {{ok: true}|{ok: false, error: object}} Result
    */
-  check(projectRoot, gateId) {
-    const state = this.read(projectRoot)
+  async check(projectRoot, gateId) {
+    const state = await this.read(projectRoot)
     return checkGate(gateId, state, this.gates[gateId])
   }
 
@@ -365,14 +370,14 @@ export default class EcGate {
    * @param {{at?: number, evidence?: string}} [meta] 时间戳与证据摘要
    * @returns {{ok: true, value: object}|{ok: false, error: object}} Result<EcState, EcError>
    */
-  confirmGate(projectRoot, gateId, meta = {}) {
+  async confirmGate(projectRoot, gateId, meta = {}) {
     if (gateId === 'G3') {
       return fail(ecError('INVALID_INPUT', 'G3 不接受人确认路径，须走 confirmG3 提供命令证据', { gateId }))
     }
     if (!Object.hasOwn(this.gates, gateId)) {
       return fail(ecError('INVALID_INPUT', `未知门 ${gateId}`, { gateId }))
     }
-    const state = this.read(projectRoot)
+    const state = await this.read(projectRoot)
     // 门序：G2 须在 G1 之后确认，防止乱序拍板（G1→G2 是因果依赖）。
     if (gateId === 'G2' && !state.gates.G1.passed) {
       return fail(ecError('GATE_ORDER', 'G1 未过，不能先确认 G2', { gateId, prerequisite: 'G1' }))
@@ -396,7 +401,7 @@ export default class EcGate {
     state.updatedAt = Date.now()
     try {
       // write() 返回落盘路径；Result.value 按 CONTRACT 应为 EcState，供工具/命令直接读取 stage/gates。
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `状态落盘失败：${e?.message ?? e}`, { gateId }))
@@ -409,11 +414,11 @@ export default class EcGate {
    * @param {{failingTest: string, outputDigest?: string}} tdd 失败测试指针与输出摘要
    * @returns {{ok:true,value:object}|{ok:false,error:object}} Result
    */
-  recordTdd(projectRoot, tdd) {
+  async recordTdd(projectRoot, tdd) {
     const failingTest = String(tdd?.failingTest ?? '').trim()
     if (!failingTest) return fail(ecError('INVALID_INPUT', 'TDD 红灯须给 failingTest（失败测试文件/用例指针）', {}))
     try {
-      const state = this.read(projectRoot)
+      const state = await this.read(projectRoot)
       state.tdd = {
         redRecorded: true,
         failingTest: failingTest.slice(0, 500),
@@ -422,7 +427,7 @@ export default class EcGate {
         greenAt: null,
       }
       state.updatedAt = Date.now()
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `TDD 记录失败：${e?.message ?? e}`, {}))
@@ -435,15 +440,15 @@ export default class EcGate {
    * @param {{outputDigest?: string}} tdd
    * @returns {{ok:true,value:object}|{ok:false,error:object}} Result
    */
-  recordGreen(projectRoot, tdd) {
-    const state = this.read(projectRoot)
+  async recordGreen(projectRoot, tdd) {
+    const state = await this.read(projectRoot)
     if (!state.tdd?.redRecorded) {
       return fail(ecError('TDD_RED_MISSING', '未有 TDD 红灯记录，不能记绿灯', {}))
     }
     state.tdd.greenAt = Date.now()
     state.tdd.greenOutput = String(tdd?.outputDigest ?? '').slice(0, 500) || null
     state.updatedAt = Date.now()
-    try { this.write(state, projectRoot); return ok(state) } catch (e) {
+    try { await this.write(state, projectRoot); return ok(state) } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `绿灯记录失败：${e?.message ?? e}`, {}))
     }
   }
@@ -454,19 +459,19 @@ export default class EcGate {
    * @param {{command: string, outputDigest: string}} evidence
    * @returns {{ok:true,value:object}|{ok:false,error:object}} Result
    */
-  recordVerify(projectRoot, evidence) {
+  async recordVerify(projectRoot, evidence) {
     const command = String(evidence?.command ?? '').trim()
     const outputDigest = String(evidence?.outputDigest ?? '').trim()
     if (!command || !outputDigest) {
       return fail(ecError('NO_EVIDENCE', '验证须给 command 与 outputDigest（本次真实运行的输出摘要）', {}))
     }
     try {
-      const state = this.read(projectRoot)
+      const state = await this.read(projectRoot)
       if (!Array.isArray(state.verification?.checks)) state.verification = { checks: [] }
       state.verification.checks.push({ command: command.slice(0, 240), outputDigest: outputDigest.slice(0, 240), at: Date.now() })
       if (state.verification.checks.length > 50) state.verification.checks = state.verification.checks.slice(-50)
       state.updatedAt = Date.now()
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `验证记录失败：${e?.message ?? e}`, {}))
@@ -479,12 +484,12 @@ export default class EcGate {
    * @param {{command: string, outputDigest: string}} evidence 命令与输出摘要（非全文）
    * @returns {{ok: true, value: object}|{ok: false, error: object}} Result<EcState, EcError>
    */
-  confirmG3(projectRoot, evidence) {
+  async confirmG3(projectRoot, evidence) {
     if (!evidence || typeof evidence.command !== 'string' || !evidence.command.trim()
       || typeof evidence.outputDigest !== 'string' || !evidence.outputDigest.trim()) {
       return fail(ecError('NO_EVIDENCE', 'G3 须提供 command 与 outputDigest（与 verify 同形；不接受 evidence 字符串或 :: 分隔）', { gate: 'G3' }))
     }
-    const state = this.read(projectRoot)
+    const state = await this.read(projectRoot)
     // 门序：G3 须在 G2 之后确认。
     if (!state.gates.G2.passed) {
       return fail(ecError('GATE_ORDER', 'G2 未过，不能先确认 G3', { gate: 'G3', prerequisite: 'G2' }))
@@ -510,7 +515,7 @@ export default class EcGate {
     state.updatedAt = Date.now()
     try {
       // write() 返回落盘路径；Result.value 按 CONTRACT 应为 EcState，供工具/命令直接读取 stage/gates。
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `状态落盘失败：${e?.message ?? e}`, { gate: 'G3' }))
@@ -524,7 +529,7 @@ export default class EcGate {
    * @param {Array<{id:string,target?:string,ownerFiles?:string[],acceptance?:string,status?:string,constraints?:string[]}>} units 单元数组
    * @returns {{ok:true,value:object}|{ok:false,error:object}} Result<EcState, EcError>
    */
-  setPlan(projectRoot, units) {
+  async setPlan(projectRoot, units) {
     if (!Array.isArray(units)) {
       return fail(ecError('INVALID_INPUT', 'PLAN 单元须为数组', {}))
     }
@@ -563,10 +568,10 @@ export default class EcGate {
       })
     }
     try {
-      const state = this.read(projectRoot)
+      const state = await this.read(projectRoot)
       state.plan = normalized
       state.updatedAt = Date.now()
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `PLAN 落盘失败：${e?.message ?? e}`, {}))
@@ -580,8 +585,8 @@ export default class EcGate {
    *         constraints?: string[]}} patch 变更（constraints=检索套用命中的记忆条目 id，随 planId 更新）
    * @returns {{ok: true, value: object}|{ok: false, error: object}} Result<EcState, EcError>
    */
-  update(projectRoot, patch = {}) {
-    const state = this.read(projectRoot)
+  async update(projectRoot, patch = {}) {
+    const state = await this.read(projectRoot)
     if (patch.artifact) {
       if (!Object.hasOwn(ARTIFACT_FILES, patch.artifact)) {
         return fail(ecError('INVALID_INPUT', `未知交接物键 ${patch.artifact}`, { artifact: patch.artifact }))
@@ -609,7 +614,7 @@ export default class EcGate {
     state.updatedAt = Date.now()
     try {
       // write() 返回落盘路径；Result.value 按 CONTRACT 应为 EcState，供工具/命令直接读取 stage/gates。
-      this.write(state, projectRoot)
+      await this.write(state, projectRoot)
       return ok(state)
     } catch (e) {
       return fail(ecError('STORAGE_UNAVAILABLE', `状态落盘失败：${e?.message ?? e}`, {}))
@@ -623,13 +628,13 @@ export default class EcGate {
    * @returns {{role: string}|{role: null, blockedBy: string}|
    *   {role: 'developer', roles: string[], mode: 'B', units: Array<{id: string, ownerFiles: string[]}>}}
    */
-  nextRole(projectRoot, opts = {}) {
+  async nextRole(projectRoot, opts = {}) {
     // Config 阈值作默认，调用方显式传的字段覆盖；能力门仍由 rules 默认开。
     const merged = {
       capabilities: { ...roleDefaults.capabilities, ...opts.capabilities },
       thresholds: { ...roleDefaults.thresholds, ...opts.thresholds },
     }
-    return nextRole(this.read(projectRoot), DEFAULT_PIPELINE, merged)
+    return nextRole(await this.read(projectRoot), DEFAULT_PIPELINE, merged)
   }
 
   /**
@@ -656,7 +661,17 @@ export default class EcGate {
       ].join('\n')
     }
     let state
-    try { state = this.read(projectRoot) } catch {
+    try {
+      // promptSection 由 systemPrompt.section.render 同步调用，无法 await；
+      // 远程标签下 state 在远端，此处返回降级提示（工具层的 ec_stage 仍可正常读写远程）。
+      if (parseRemoteRoot(projectRoot)) {
+        return [`工程套件：项目根=${projectRoot}（远程）。流程状态请经 ec_stage 工具查询（面板渲染为同步上下文，不读远端状态）。`].join('\n')
+      }
+      const file = statePathOf(projectRoot)
+      if (!existsSync(file)) state = initialState(projectRoot)
+      else state = JSON.parse(readFileSync(file, 'utf8'))
+      if (state.version !== STATE_VERSION) throw new Error('stateVersion 不匹配')
+    } catch {
       return [`工程套件：项目根=${projectRoot}，但状态读取失败（见 ec_stage）；先修复 .ec-state/state.json 再注入流程状态。`].join('\n')
     }
     const pending = ['G1', 'G2', 'G3'].filter((g) => !state.gates[g].passed)

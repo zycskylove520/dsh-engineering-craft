@@ -17,7 +17,7 @@ import { readActiveRoot, writeActiveRoot, clearActiveRoot } from './active-root.
  *   形态 B 三道门参数；缺省沿用 ec_stage 的判定（能力门默认开、阈值 2）
  * @returns {object} 结构化结果（含 ok / 各子命令字段）
  */
-export function runEcCommand(line, projectRoot, opts = {}) {
+export async function runEcCommand(line, projectRoot, opts = {}) {
   // projectRoot 是文本标签（本机或远端路径均可）：只做规范化，不做白名单/存在性校验。
   const root = resolveAllowedRoot(projectRoot ?? process.cwd())
   if (!root) {
@@ -46,8 +46,8 @@ export function runEcCommand(line, projectRoot, opts = {}) {
       return { ok: true, command: 'which', root: readActiveRoot() }
     }
     if (sub === 'status') {
-      const state = ecGate.read(root)
-      const role = ecGate.nextRole(root, opts)
+      const state = await ecGate.read(root)
+      const role = await ecGate.nextRole(root, opts)
       return {
         ok: true, command: 'status', stage: state.stage,
         gates: Object.fromEntries(Object.entries(state.gates).map(([g, v]) => [g, v.passed])),
@@ -57,7 +57,7 @@ export function runEcCommand(line, projectRoot, opts = {}) {
       }
     }
     if (sub === 'next') {
-      const role = ecGate.nextRole(root, opts)
+      const role = await ecGate.nextRole(root, opts)
       return {
         ok: true, command: 'next', ...role,
         mode: role.mode ?? 'A', parallelRoles: role.roles ?? [], ready: Boolean(role.role),
@@ -65,7 +65,7 @@ export function runEcCommand(line, projectRoot, opts = {}) {
     }
     if (sub === 'new-task') {
       // 识别到新需求时由 agent 主动调用：归档旧 state + 重置六岗；工程记忆不动。
-      const r = ecGate.resetForNewTask(root)
+      const r = await ecGate.resetForNewTask(root)
       return r.ok ? { ok: true, command: 'new-task', archived: r.value.archived, stage: r.value.state.stage, state: r.value.state } : r
     }
     // 纪律落地：红灯/绿灯/验证/G3 证据共用 --test/--cmd/--out 旗标（与 ec_stage 同形）。
@@ -75,9 +75,9 @@ export function runEcCommand(line, projectRoot, opts = {}) {
     }
     if (sub === 'tdd' || sub === 'green' || sub === 'verify') {
       let r
-      if (sub === 'tdd') r = ecGate.recordTdd(root, { failingTest: flag('test'), outputDigest: flag('out') })
-      else if (sub === 'green') r = ecGate.recordGreen(root, { outputDigest: flag('out') })
-      else r = ecGate.recordVerify(root, { command: flag('cmd'), outputDigest: flag('out') })
+      if (sub === 'tdd') r = await ecGate.recordTdd(root, { failingTest: flag('test'), outputDigest: flag('out') })
+      else if (sub === 'green') r = await ecGate.recordGreen(root, { outputDigest: flag('out') })
+      else r = await ecGate.recordVerify(root, { command: flag('cmd'), outputDigest: flag('out') })
       return r.ok ? { ok: true, command: sub, stage: r.value.stage } : r
     }
     if (sub === 'plan') {
@@ -94,7 +94,7 @@ export function runEcCommand(line, projectRoot, opts = {}) {
       try { units = JSON.parse(raw) } catch {
         return { ok: false, error: ecError('INVALID_INPUT', '/ec plan 的 --units 须为 JSON 数组字符串') }
       }
-      const r = ecGate.setPlan(root, units)
+      const r = await ecGate.setPlan(root, units)
       return r.ok ? { ok: true, command: 'plan', plan: r.value.plan, stage: r.value.stage } : r
     }
     if (sub === 'gate') {
@@ -104,7 +104,7 @@ export function runEcCommand(line, projectRoot, opts = {}) {
       }
       if (gate === 'G3') {
         // G3 证据唯一契约：--cmd + --out，与 verify / ec_stage / HTTP 层同形。不接受 :: 字符串。
-        const r = ecGate.confirmG3(root, {
+        const r = await ecGate.confirmG3(root, {
           command: flag('cmd'),
           outputDigest: flag('out'),
         })
@@ -114,11 +114,11 @@ export function runEcCommand(line, projectRoot, opts = {}) {
       if (!rest.includes('--confirm')) {
         return { ok: false, error: ecError('NOT_USER_CONFIRMED', `门 ${gate} 须人拍板：请点确认卡或用 /ec gate ${gate} --confirm`, { gate }) }
       }
-      const r = ecGate.confirmGate(root, gate)
+      const r = await ecGate.confirmGate(root, gate)
       return r.ok ? { ok: true, command: 'gate', ...r.value } : r
     }
     if (sub === 'metrics') {
-      return { ...metricsAction({ action: 'list', limit: Number(rest[0]) || 20, projectRoot: root }), command: 'metrics' }
+      return { ...await metricsAction({ action: 'list', limit: Number(rest[0]) || 20, projectRoot: root }), command: 'metrics' }
     }
     if (sub === 'memory') {
       const action = rest[0] ?? 'query'
@@ -155,7 +155,7 @@ export function runEcCommand(line, projectRoot, opts = {}) {
         return { ok: false, error: ecError('INVALID_INPUT', '--file= 不能为空') }
       }
       return {
-        ...memoryAction({
+        ...await memoryAction({
           action, layer, query, projectRoot: root,
           // write 的正文取线索位（/ec memory write conventions <正文>）；其余 action 用 query。
           content: action === 'write' ? query : undefined,

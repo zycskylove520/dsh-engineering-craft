@@ -11,9 +11,12 @@
  * 无旧格式/旧路径兼容：写入只有五件套一条路径，layer 只有新标准集。
  * 路径做 projectRoot 标签内的防 .. 穿越校验（gate-service.safePathWithin）。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { ecError, safePathWithin } from './gate-service.js'
 import { dirnameFor, joinFor } from './ec-path.js'
+import {
+  backendReadFile, backendWriteFile, backendExists, backendIsDirectory,
+  backendReadDir, backendMkdir, backendRm, backendFor,
+} from './fs-backend.js'
 
 /** 记忆根目录名与冲突降级目录名。 */
 export const MEMORY_DIR_NAME = '.project_memory'
@@ -155,21 +158,30 @@ const OVERVIEW_WARN_BYTES = 2000
  * @param {string} dir 目录绝对路径
  * @returns {'missing'|'available'|'unavailable'}
  */
-function dirAvailability(dir) {
+import { existsSync, statSync } from 'node:fs'
+/** 同步目录可用性（供 memoryPathOf 与本地测试；远程走异步版）。 */
+function dirAvailabilitySync(dir) {
   if (!existsSync(dir)) return 'missing'
   if (!statSync(dir).isDirectory()) return 'unavailable'
   return existsSync(joinFor(dir, OWNER_MARKER)) ? 'available' : 'unavailable'
 }
+/** 异步目录可用性（远程标签走 fs-backend）。 */
+async function dirAvailability(projectRoot, dir) {
+  if (!(await backendExists(projectRoot, dir))) return 'missing'
+  if (!(await backendIsDirectory(projectRoot, dir))) return 'unavailable'
+  return (await backendExists(projectRoot, joinFor(dir, OWNER_MARKER))) ? 'available' : 'unavailable'
+}
 
 /**
  * 建目录并第一步写入所有权标记（空文件）。
+ * @param {string} projectRoot 项目根标签
  * @param {string} dir 目录绝对路径
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function ensureOwnerDir(dir) {
-  mkdirSync(dir, { recursive: true })
+async function ensureOwnerDir(projectRoot, dir) {
+  await backendMkdir(projectRoot, dir)
   const marker = joinFor(dir, OWNER_MARKER)
-  if (!existsSync(marker)) writeFileSync(marker, '', 'utf8')
+  if (!(await backendExists(projectRoot, marker))) await backendWriteFile(projectRoot, marker, '')
 }
 
 /**
@@ -185,11 +197,11 @@ export function memoryPathOf(projectRoot, layer, file) {
   let dir = joinFor(root, MEMORY_DIR_NAME)
   let fallback = false
   let blocked = false
-  let avail = dirAvailability(dir)
+  let avail = dirAvailabilitySync(dir)
   if (avail === 'unavailable') {
     dir = joinFor(root, MEMORY_FALLBACK_DIR_NAME)
     fallback = true
-    avail = dirAvailability(dir)
+    avail = dirAvailabilitySync(dir)
     if (avail === 'unavailable') blocked = true
   }
   let rel
@@ -197,8 +209,32 @@ export function memoryPathOf(projectRoot, layer, file) {
     rel = ROOT_LAYER_FILE[layer]
   } else if (DUTY_DIRS.includes(layer) || layer === TMP_DIR) {
     const name = String(file ?? '').trim() || 'overview'
-    rel = joinFor(layer, `${name}.md`)
+    rel = `${layer}/${name}.md`
   }
+  return { path: joinFor(dir, rel), dir, fallback, blocked, missing: avail === 'missing' }
+}
+
+/** memoryPathOf 的异步版：目录可用性经 fs-backend（远程标签走远端），供 memoryAction 使用。 */
+async function memoryTargetOf(projectRoot, layer, file) {
+  const root = safePathWithin(projectRoot, projectRoot) || projectRoot
+  let dir = joinFor(root, MEMORY_DIR_NAME)
+  let fallback = false
+  let blocked = false
+  let avail = await dirAvailability(projectRoot, dir)
+  const fallbackDir = joinFor(root, MEMORY_FALLBACK_DIR_NAME)
+  const fallbackAvail = await dirAvailability(projectRoot, fallbackDir)
+  // 主目录不可用（无标记占用）**或**主目录尚不存在但降级目录已存在且有标记时，选降级目录。
+  // 后者是远程搬迁场景：记忆已搬到 .project_memory_engineer/，主目录在远端根本不存在，
+  // 若仍按旧逻辑选主目录就会新建空库，把已搬迁的记忆"盖掉"（实测 T4）。
+  if (avail === 'unavailable' || (avail === 'missing' && fallbackAvail === 'available')) {
+    dir = fallbackDir
+    fallback = true
+    avail = fallbackAvail
+    if (avail === 'unavailable') blocked = true
+  }
+  let rel
+  if (ROOT_LAYER_FILE[layer]) rel = ROOT_LAYER_FILE[layer]
+  else if (DUTY_DIRS.includes(layer) || layer === TMP_DIR) rel = `${layer}/${String(file ?? '').trim() || 'overview'}.md`
   return { path: joinFor(dir, rel), dir, fallback, blocked, missing: avail === 'missing' }
 }
 
@@ -364,21 +400,25 @@ export function normalizeMemoryContent(content) {
  * @param {string} dir 记忆根目录
  * @returns {string[]} md 文件绝对路径列表
  */
-function collectMemoryFiles(dir) {
+async function collectMemoryFiles(projectRoot, dir) {
   const out = []
-  if (!existsSync(dir)) return out
-  const walk = (d) => {
-    for (const ent of readdirSync(d, { withFileTypes: true })) {
-      const p = joinFor(d, ent.name)
-      if (ent.isDirectory()) {
-        if (ent.name === TMP_DIR) continue
-        walk(p)
-      } else if (ent.name.endsWith('.md') && ent.name !== OWNER_MARKER) {
+  if (!(await backendExists(projectRoot, dir))) return out
+  const walk = async (d) => {
+    for (const ent of await backendReadDir(projectRoot, d)) {
+      const name = typeof ent === 'string' ? ent : ent.name
+      const p = joinFor(d, name)
+      const isDir = typeof ent === 'string'
+        ? await backendIsDirectory(projectRoot, p)
+        : (ent.isDirectory ? ent.isDirectory() : false)
+      if (isDir) {
+        if (name === TMP_DIR) continue
+        await walk(p)
+      } else if (name.endsWith('.md') && name !== OWNER_MARKER) {
         out.push(p)
       }
     }
   }
-  walk(dir)
+  await walk(dir)
   return out
 }
 
@@ -409,7 +449,7 @@ function splitEntries(lines) {
  *         file?: string, content?: string, query?: string}} args 入参
  * @returns {object} Result（成功带 ok:true 与各能力字段；失败带 ok:false,error）
  */
-export function memoryAction(args) {
+export async function memoryAction(args) {
   const action = String(args?.action ?? '')
   const projectRoot = args.projectRoot ?? process.cwd()
   const rootSafe = safePathWithin(projectRoot, projectRoot)
@@ -426,31 +466,31 @@ export function memoryAction(args) {
     const primary = joinFor(rootSafe, MEMORY_DIR_NAME)
     let dir = primary
     let fallback = false
-    if (dirAvailability(primary) === 'unavailable') {
+    if (await dirAvailability(rootSafe, primary) === 'unavailable') {
       dir = joinFor(rootSafe, MEMORY_FALLBACK_DIR_NAME)
       fallback = true
-      if (dirAvailability(dir) === 'unavailable') {
+      if (await dirAvailability(rootSafe, dir) === 'unavailable') {
         return { ok: false, error: ecError('STORAGE_BLOCKED',
           '主记忆目录与降级目录均被占用或无所有权标记，拒绝写入', { primary, fallbackDir: dir }) }
       }
     }
     try {
-      ensureOwnerDir(dir) // 新建目录第一步写标记
-      for (const d of DUTY_DIRS) mkdirSync(joinFor(dir, d), { recursive: true })
-      mkdirSync(joinFor(dir, TMP_DIR), { recursive: true })
+      await ensureOwnerDir(rootSafe, dir) // 新建目录第一步写标记
+      for (const d of DUTY_DIRS) await backendMkdir(rootSafe, joinFor(dir, d))
+      await backendMkdir(rootSafe, joinFor(dir, TMP_DIR))
       const created = []
       // P1-2：职责目录的 overview 桩带边界声明（content-model §4），避免每篇 0 声明。
       // DUTY_BOUNDARY 已在模块顶部定义，isInitStub 共用，避免两处漂移。
       for (const d of DUTY_DIRS) {
         const p = joinFor(dir, d, 'overview.md')
-        if (!existsSync(p)) {
-          writeFileSync(p, `# ${d} 总览\n\n> ${DUTY_BOUNDARY[d]}\n\n`, 'utf8')
+        if (!(await backendExists(rootSafe, p))) {
+          await backendWriteFile(rootSafe, p, `# ${d} 总览\n\n> ${DUTY_BOUNDARY[d]}\n\n`)
           created.push(`${d}/overview.md`)
         }
       }
       for (const rf of ROOT_FILES) {
         const p = joinFor(dir, rf)
-        if (!existsSync(p)) { writeFileSync(p, rootFileTemplate(rf), 'utf8'); created.push(rf) }
+        if (!(await backendExists(rootSafe, p))) { await backendWriteFile(rootSafe, p, rootFileTemplate(rf)); created.push(rf) }
       }
       return {
         ok: true, action, path: joinFor(dir, 'INDEX.md'), dir, fallback,
@@ -491,7 +531,7 @@ export function memoryAction(args) {
     if (!ROOT_LAYER_FILE[layer] && file && !SAFE_FILE_RE.test(file)) {
       return { ok: false, error: ecError('INVALID_INPUT', `非法职责文件名 ${file}（仅允许安全 basename）`, { file }) }
     }
-    const target = memoryPathOf(rootSafe, layer, file)
+    const target = await memoryTargetOf(rootSafe, layer, file)
     if (target.blocked) {
       return { ok: false, error: ecError('STORAGE_BLOCKED',
         '记忆目录被占用且无所有权标记，拒绝写入（改用 .project_memory_engineer/ 或先 init）',
@@ -502,16 +542,24 @@ export function memoryAction(args) {
       return { ok: false, error: ecError('PATH_OUT_OF_ROOT', `记忆路径越出工程记忆目录：${target.path}`, { path: target.path, dir: target.dir }) }
     }
     try {
-      if (target.missing) ensureOwnerDir(target.dir)
-      mkdirSync(dirnameFor(safe), { recursive: true })
-      writeFileSync(safe, content.trimEnd() + '\n', 'utf8')
-      // 分篇反馈：往已长大的 overview.md 继续堆内容时提醒拆主题文件（不拦截，避免破坏正常单条 write）。
+      if (target.missing) await ensureOwnerDir(rootSafe, target.dir)
+      await backendMkdir(rootSafe, dirnameFor(safe))
+      await backendWriteFile(rootSafe, safe, content.trimEnd() + '\n')
+      // 分篇反馈：远程标签下 stat 走 readFile 长度近似，本地走 statSync。
       const wroteOverview = /(?:\\|\/)overview\.md$/.test(safe)
-      if (wroteOverview && !isFree && statSync(safe).size > OVERVIEW_WARN_BYTES) {
-        resultWarnings.push({
-          rule: 'overview-too-large',
-          hint: `overview.md 已超过 ${OVERVIEW_WARN_BYTES} 字节；请按主题拆分到同目录的 <topic>.md（如 core.md / model.md / data.md），overview 只留总览与指针`,
-        })
+      if (wroteOverview && !isFree) {
+        let size = 0
+        try {
+          const b = backendFor(rootSafe)
+          if (b.remote) size = (await b.rf.readFile(safe)).length
+          else size = statSync(safe).size
+        } catch { /* 读不到不报超长 */ }
+        if (size > OVERVIEW_WARN_BYTES) {
+          resultWarnings.push({
+            rule: 'overview-too-large',
+            hint: `overview.md 已超过 ${OVERVIEW_WARN_BYTES} 字节；请按主题拆分到同目录的 <topic>.md（如 core.md / model.md / data.md），overview 只留总览与指针`,
+          })
+        }
       }
       return {
         ok: true, action, path: safe, status: 'written', fallback: target.fallback,
@@ -524,7 +572,7 @@ export function memoryAction(args) {
   }
 
   if (action === 'query') {
-    const target = memoryPathOf(rootSafe, layer, file)
+    const target = await memoryTargetOf(rootSafe, layer, file)
     if (target.blocked) {
       return { ok: false, error: ecError('STORAGE_BLOCKED', '记忆目录无所有权标记，拒绝读取', { dir: target.dir }) }
     }
@@ -532,9 +580,9 @@ export function memoryAction(args) {
     if (!safe || !safePathWithin(safe, target.dir)) {
       return { ok: false, error: ecError('PATH_OUT_OF_ROOT', `记忆路径越出工程记忆目录：${target.path}`, { path: target.path }) }
     }
-    if (!existsSync(safe)) return { ok: true, action, path: safe, excerpt: '', status: 'not-found' }
+    if (!(await backendExists(rootSafe, safe))) return { ok: true, action, path: safe, excerpt: '', status: 'not-found' }
     let text = ''
-    try { text = readFileSync(safe, 'utf8') } catch (e) {
+    try { text = await backendReadFile(rootSafe, safe) } catch (e) {
       return { ok: false, error: ecError('STORAGE_UNAVAILABLE', `读规范失败：${e?.message ?? e}`, { path: safe }) }
     }
     const needle = String(args.query ?? '').trim()
@@ -550,11 +598,11 @@ export function memoryAction(args) {
 
   if (action === 'recall') {
     let dir = joinFor(rootSafe, MEMORY_DIR_NAME)
-    if (dirAvailability(dir) !== 'available') dir = joinFor(rootSafe, MEMORY_FALLBACK_DIR_NAME)
-    if (dirAvailability(dir) !== 'available') {
+    if (await dirAvailability(rootSafe, dir) !== 'available') dir = joinFor(rootSafe, MEMORY_FALLBACK_DIR_NAME)
+    if (await dirAvailability(rootSafe, dir) !== 'available') {
       return { ok: true, action: 'recall', hits: [], filesScanned: 0, status: 'no-memory', truncated: false }
     }
-    const files = collectMemoryFiles(dir)
+    const files = await collectMemoryFiles(rootSafe, dir)
     const needle = String(args.query ?? '').trim()
     const kindFilter = String(args.kind ?? '').trim().toUpperCase()
     const layerFilter = String(args.layer ?? '').trim()
@@ -575,7 +623,7 @@ export function memoryAction(args) {
         if (layerOf !== layerFilter.toLowerCase()) continue
       }
       let text = ''
-      try { text = readFileSync(f, 'utf8') } catch { continue }
+      try { text = await backendReadFile(rootSafe, f) } catch { continue }
       for (const entry of splitEntries(text.split('\n'))) {
         if (kindFilter && entry.kind !== kindFilter) continue
         const headerLine = (entry.text.split('\n')[0] ?? '')
@@ -647,18 +695,18 @@ export function memoryAction(args) {
     // 建库自检的机械化版（init-project-memory.md 步 4）：结论附具体证据，不靠 agent 自述。
     let dir = joinFor(rootSafe, MEMORY_DIR_NAME)
     let fallback = false
-    if (dirAvailability(dir) !== 'available') {
+    if (await dirAvailability(rootSafe, dir) !== 'available') {
       dir = joinFor(rootSafe, MEMORY_FALLBACK_DIR_NAME)
       fallback = true
     }
-    if (dirAvailability(dir) !== 'available') {
+    if (await dirAvailability(rootSafe, dir) !== 'available') {
       return { ok: true, action: 'audit', status: 'no-memory', missingDirs: [...DUTY_DIRS, ...ROOT_FILES], warnings: [], stats: {} }
     }
-    const files = collectMemoryFiles(dir)
-    const missingDirs = [...DUTY_DIRS, ...ROOT_FILES].filter((name) => {
-      const p = name.endsWith('.md') ? joinFor(dir, name) : joinFor(dir, name)
-      return !existsSync(p)
-    })
+    const files = await collectMemoryFiles(rootSafe, dir)
+    const missingDirs = []
+    for (const name of [...DUTY_DIRS, ...ROOT_FILES]) {
+      if (!(await backendExists(rootSafe, joinFor(dir, name)))) missingDirs.push(name)
+    }
     const warnings = []
     let entriesScanned = 0
     let pureLineEvidence = 0
@@ -673,7 +721,7 @@ export function memoryAction(args) {
     const dutyFiles = Object.fromEntries(DUTY_DIRS.map((d) => [d, new Set()]))
     for (const f of files) {
       let text = ''
-      try { text = readFileSync(f, 'utf8') } catch { continue }
+      try { text = await backendReadFile(rootSafe, f) } catch { continue }
       const rel = f.slice(dir.length + 1).replace(/\\/g, '/')
       // 分篇统计：职责目录内的文件按目录归类并计条目数。
       const dutyName = rel.split('/')[0]
@@ -751,8 +799,8 @@ export function memoryAction(args) {
     }
     // tmp/PLAN.md 覆盖映射：建库规划产物是否存在（P0-2 放行自由文本后才能落盘）。
     const planPath = joinFor(dir, TMP_DIR, 'PLAN.md')
-    const hasPlan = existsSync(planPath)
-    const planText = hasPlan ? readFileSync(planPath, 'utf8') : ''
+    const hasPlan = await backendExists(rootSafe, planPath)
+    const planText = hasPlan ? await backendReadFile(rootSafe, planPath) : ''
     if (!hasPlan) {
       warnings.push({ file: 'tmp/PLAN.md', rule: 'missing-plan', hint: '建库须在 tmp/ 落 PLAN.md（逻辑文档树+覆盖映射）' })
     } else if (!/覆盖|归属|映射/.test(planText)) {
@@ -794,7 +842,7 @@ export function memoryAction(args) {
     if (!ROOT_LAYER_FILE[layer] && file && !SAFE_FILE_RE.test(file)) {
       return { ok: false, error: ecError('INVALID_INPUT', `非法职责文件名 ${file}`, { file }) }
     }
-    const target = memoryPathOf(rootSafe, layer, file)
+    const target = await memoryTargetOf(rootSafe, layer, file)
     if (target.blocked) {
       return { ok: false, error: ecError('STORAGE_BLOCKED', '记忆目录无所有权标记，拒绝写入', { dir: target.dir }) }
     }
@@ -802,11 +850,11 @@ export function memoryAction(args) {
     if (!safe || !safePathWithin(safe, target.dir)) {
       return { ok: false, error: ecError('PATH_OUT_OF_ROOT', `记忆路径越出工程记忆目录：${target.path}`, { path: target.path }) }
     }
-    if (!existsSync(safe)) {
+    if (!(await backendExists(rootSafe, safe))) {
       return { ok: false, error: ecError('INVALID_MEMORY_ENTRY', `patch 目标文件不存在：${target.path}`, { path: target.path }) }
     }
     let oldText
-    try { oldText = readFileSync(safe, 'utf8') } catch (e) {
+    try { oldText = await backendReadFile(rootSafe, safe) } catch (e) {
       return { ok: false, error: ecError('STORAGE_UNAVAILABLE', `读规范失败：${e?.message ?? e}`, { path: safe }) }
     }
     const lines = oldText.split('\n')
@@ -845,7 +893,7 @@ export function memoryAction(args) {
     }
     const next = [...lines.slice(0, start), ...block, ...lines.slice(end)].join('\n')
     try {
-      writeFileSync(safe, next.trimEnd() + '\n', 'utf8')
+      await backendWriteFile(rootSafe, safe, next.trimEnd() + '\n')
       return { ok: true, action: 'patch', path: safe, id, status: 'patched', fields: hasContent ? ['content'] : ['status'] }
     } catch (e) {
       return { ok: false, error: ecError('STORAGE_UNAVAILABLE', `patch 写回失败：${e?.message ?? e}`, { path: safe }) }

@@ -24,7 +24,7 @@ after(() => { for (const r of madeRoots) { try { rmSync(r, { recursive: true, fo
 
 describe('需求1：「开始工程」路由提示', () => {
   const g = new EcGate()
-  test('promptSection 明确写出：有代码无记忆库直接建库、不问用户', () => {
+  test('promptSection 明确写出：有代码无记忆库直接建库、不问用户', async () => {
     const root = freshRoot()
     writeActiveRoot(root)
     const prompt = g.promptSection(root)
@@ -32,21 +32,21 @@ describe('需求1：「开始工程」路由提示', () => {
     assert.ok(/不要询问|直接/.test(prompt), `缺"直接建库不问"纪律：${prompt}`)
     assert.ok(/已有项目代码.*没有 \.project_memory/.test(prompt), `缺"有代码无记忆库"分支：${prompt}`)
   })
-  test('promptSection 明确写出：空目录 / 已有记忆库才询问用户', () => {
+  test('promptSection 明确写出：空目录 / 已有记忆库才询问用户', async () => {
     const root = freshRoot()
     writeActiveRoot(root)
     const prompt = g.promptSection(root)
     assert.ok(/目录是空的.*才问用户/.test(prompt), `缺"空目录才问"分支：${prompt}`)
     assert.ok(/已有 \.project_memory.*才问用户/.test(prompt), `缺"已有记忆库才问"分支：${prompt}`)
   })
-  test('未确认项目根：强制前置询问，且明确它发生在三大分支之前、不可被"直接建库"绕过', () => {
+  test('未确认项目根：强制前置询问，且明确它发生在三大分支之前、不可被"直接建库"绕过', async () => {
     const prompt = g.promptSection(null)
     assert.ok(/问用户一句.*是否在.*会话目录/.test(prompt), `缺前置询问：${prompt}`)
     assert.ok(/强制前置步骤|不可省略|不得跳过/.test(prompt), `未标明强制：${prompt}`)
     assert.ok(/三大分支.*之前|落定之后才进入三大分支/.test(prompt), `未标明时序在前：${prompt}`)
     assert.ok(/不可被"直接建库"绕过|不得用"直接建库"绕过/.test(prompt), `未防绕过：${prompt}`)
   })
-  test('已确认项目根的路由也声明"两段式/前置"时序，避免误读成连目录都不问', () => {
+  test('已确认项目根的路由也声明"两段式/前置"时序，避免误读成连目录都不问', async () => {
     const root = freshRoot()
     writeActiveRoot(root)
     const prompt = g.promptSection(root)
@@ -81,55 +81,55 @@ describe('需求2：state.plan 写入口', () => {
     assert.equal(state2.plan[0].id, 'P9')
   })
 
-  test('setPlan 校验：非数组 / 缺 id / id 重复 / 非法状态 / ownerFiles 非数组一律拒', () => {
+  test('setPlan 校验：非数组 / 缺 id / id 重复 / 非法状态 / ownerFiles 非数组一律拒', async () => {
     const root = freshRoot()
     const g = new EcGate()
-    assert.equal(g.setPlan(root, 'not-array').ok, false)
-    assert.equal(g.setPlan(root, [{ target: 'x' }]).ok, false, '缺 id')
-    assert.equal(g.setPlan(root, [{ id: 'P1' }, { id: 'P1' }]).ok, false, 'id 重复')
-    assert.equal(g.setPlan(root, [{ id: 'P1', status: 'weird' }]).ok, false, '非法状态')
-    assert.equal(g.setPlan(root, [{ id: 'P1', ownerFiles: 'rules.js' }]).ok, false, 'ownerFiles 非数组')
-    assert.equal(g.setPlan(root, [{ id: 'P1', constraints: [1, 2] }]).ok, false, 'constraints 非字符串数组')
+    assert.equal((await g.setPlan(root, 'not-array')).ok, false)
+    assert.equal((await g.setPlan(root, [{ target: 'x' }])).ok, false, '缺 id')
+    assert.equal((await g.setPlan(root, [{ id: 'P1' }, { id: 'P1' }])).ok, false, 'id 重复')
+    assert.equal((await g.setPlan(root, [{ id: 'P1', status: 'weird' }])).ok, false, '非法状态')
+    assert.equal((await g.setPlan(root, [{ id: 'P1', ownerFiles: 'rules.js' }])).ok, false, 'ownerFiles 非数组')
+    assert.equal((await g.setPlan(root, [{ id: 'P1', constraints: [1, 2] }])).ok, false, 'constraints 非字符串数组')
   })
 
-  test('setPlan 落盘后形态B并行能识别多单元（ownerFiles 不重叠）', () => {
+  test('setPlan 落盘后形态B并行能识别多单元（ownerFiles 不重叠）', async () => {
     const root = freshRoot()
     const g = new EcGate()
     // 落齐 developer 之前的所有交接物（PRD/ADR/CONTRACT），但【不落 plan 交接物】——
     // developer 岗以 plan 交接物为准出；落了 plan 就会被判该岗已完成、推进到 tester，
     // 就测不到 developer 岗的形态B并行判定。state.plan 单元是独立字段，与 plan 交接物分开。
     for (const k of ['prd', 'adr', 'contract']) {
-      g.update(root, { artifact: k, path: join(root, '.project_memory', 'tmp', k.toUpperCase() + '.md') })
+      await g.update(root, { artifact: k, path: join(root, '.project_memory', 'tmp', k.toUpperCase() + '.md') })
     }
-    g.confirmGate(root, 'G1', {}); g.confirmGate(root, 'G2', {})
-    g.setPlan(root, [
+    await g.confirmGate(root, 'G1', {}); await g.confirmGate(root, 'G2', {})
+    await g.setPlan(root, [
       { id: 'P1', ownerFiles: ['rules.js'] },
       { id: 'P2', ownerFiles: ['tools.js'] },
     ])
-    const role = g.nextRole(root)
+    const role = await g.nextRole(root)
     assert.equal(role.role, 'developer', JSON.stringify(role))
     assert.equal(role.mode, 'B', JSON.stringify(role))
     assert.equal(role.roles.length, 2)
   })
 
-  test('/ec plan --units JSON 同步 state.plan', () => {
+  test('/ec plan --units JSON 同步 state.plan', async () => {
     const root = freshRoot()
     const units = [{ id: 'P1', target: '经命令行', ownerFiles: ['a.js'], acceptance: 'ok' }]
-    const r = runEcCommand(`plan --units '${JSON.stringify(units)}'`, root)
+    const r = await runEcCommand(`plan --units '${JSON.stringify(units)}'`, root)
     assert.equal(r.ok, true, JSON.stringify(r.error))
     const state = JSON.parse(readFileSync(statePathOf(root), 'utf8'))
     assert.equal(state.plan.length, 1)
     assert.equal(state.plan[0].id, 'P1')
   })
 
-  test('/ec plan --units 非 JSON 返回 INVALID_INPUT', () => {
+  test('/ec plan --units 非 JSON 返回 INVALID_INPUT', async () => {
     const root = freshRoot()
-    const r = runEcCommand('plan --units not-json', root)
+    const r = await runEcCommand('plan --units not-json', root)
     assert.equal(r.ok, false)
     assert.equal(r.error.code, 'INVALID_INPUT')
   })
 
-  test('promptSection 写清：写完 PLAN.md 必须调 ec_stage(mode=plan) 同步 state', () => {
+  test('promptSection 写清：写完 PLAN.md 必须调 ec_stage(mode=plan) 同步 state', async () => {
     const root = freshRoot()
     writeActiveRoot(root)
     const prompt = new EcGate().promptSection(root)

@@ -92,27 +92,27 @@ export const ecStageTool = {
       const mode = args.mode ?? 'query'
       const roleOpts = { capabilities: args.capabilities, thresholds: args.thresholds }
       if (mode === 'new-task') {
-        const r = ecGate.resetForNewTask(root)
+        const r = await ecGate.resetForNewTask(root)
         // 扁平化 stage 与 query 模式响应一致，同时带完整 state 与归档路径供追溯。
         return r.ok ? { ok: true, archived: r.value.archived, stage: r.value.state.stage, state: r.value.state } : r
       }
       if (mode === 'next-role') {
-        const role = ecGate.nextRole(root, roleOpts)
+        const role = await ecGate.nextRole(root, roleOpts)
         return { ok: true, ...role }
       }
       if (mode === 'tdd' || mode === 'green') {
         const payload = mode === 'tdd'
           ? { failingTest: args.failingTest, outputDigest: args.outputDigest }
           : { outputDigest: args.outputDigest }
-        const r = mode === 'tdd' ? ecGate.recordTdd(root, payload) : ecGate.recordGreen(root, payload)
+        const r = mode === 'tdd' ? await ecGate.recordTdd(root, payload) : await ecGate.recordGreen(root, payload)
         return r.ok ? { ok: true, mode, tdd: r.value.tdd, stage: r.value.stage } : r
       }
       if (mode === 'verify') {
-        const r = ecGate.recordVerify(root, { command: args.command, outputDigest: args.outputDigest })
+        const r = await ecGate.recordVerify(root, { command: args.command, outputDigest: args.outputDigest })
         return r.ok ? { ok: true, mode, checks: r.value.verification.checks.length, stage: r.value.stage } : r
       }
       if (mode === 'plan') {
-        const r = ecGate.setPlan(root, args.units)
+        const r = await ecGate.setPlan(root, args.units)
         return r.ok ? { ok: true, mode, plan: r.value.plan, stage: r.value.stage } : r
       }
       if (mode === 'confirm-gate') {
@@ -126,7 +126,7 @@ export const ecStageTool = {
           if (!command || !outputDigest) {
             return { ok: false, error: ecError('NO_EVIDENCE', 'G3 confirm-gate 须同时提供 command 与 outputDigest（与 verify 同形；不接受 evidence 字符串）', { gate: 'G3' }) }
           }
-          const r = ecGate.confirmG3(root, { command, outputDigest })
+          const r = await ecGate.confirmG3(root, { command, outputDigest })
           return r.ok ? { ok: true, ...r.value } : r
         }
         if (args.userConfirmed !== true) {
@@ -135,12 +135,12 @@ export const ecStageTool = {
             error: ecError('NOT_USER_CONFIRMED', 'G1/G2 须人拍板：确认卡点击后由 Host 命令传入 userConfirmed=true', { gate: args.gate }),
           }
         }
-        const r = ecGate.confirmGate(root, args.gate, {})
+        const r = await ecGate.confirmGate(root, args.gate, {})
         return r.ok ? { ok: true, ...r.value } : r
       }
-      const state = ecGate.read(root)
-      const gateResults = Object.fromEntries(['G1', 'G2', 'G3'].map((g) => [g, ecGate.check(root, g)]))
-      const role = ecGate.nextRole(root, roleOpts)
+      const state = await ecGate.read(root)
+      const gateResults = Object.fromEntries(await Promise.all(['G1', 'G2', 'G3'].map(async (g) => [g, await ecGate.check(root, g)])))
+      const role = await ecGate.nextRole(root, roleOpts)
       const missingArtifacts = Object.entries(state.artifacts).filter(([, v]) => !v).map(([k]) => k)
       return {
         ok: true,
@@ -186,7 +186,7 @@ export const ecArtifactTool = {
     // 注入指针登记回调而非反向 import：登记失败由 artifactAction 转成 {ok:false,error} 返回。
     // ecGate.update 内部读 state.json 可能抛领域错误（坏 JSON）；统一兜成 Result。
     try {
-      return artifactAction({
+      return await artifactAction({
         ...args,
         projectRoot: root,
         update: (patch) => ecGate.update(root, patch),
@@ -232,7 +232,7 @@ export const ecMemoryTool = {
     const root = resolveAllowedRoot(args.projectRoot ?? process.cwd())
     if (!root) return { ok: false, error: ecError('INVALID_INPUT', 'projectRoot 是空标签（须非空字符串）', {}) }
     try {
-      return memoryAction({ ...args, projectRoot: root })
+      return await memoryAction({ ...args, projectRoot: root })
     } catch (e) {
       return normalizeToolError(e, '工程记忆操作失败')
     }
@@ -267,7 +267,7 @@ export const ecGateMetricsTool = {
     const root = resolveAllowedRoot(args.projectRoot ?? process.cwd())
     if (!root) return { ok: false, error: ecError('INVALID_INPUT', 'projectRoot 是空标签（须非空字符串）', {}) }
     try {
-      return metricsAction({ ...args, projectRoot: root })
+      return await metricsAction({ ...args, projectRoot: root })
     } catch (e) {
       return normalizeToolError(e, '门度量操作失败')
     }

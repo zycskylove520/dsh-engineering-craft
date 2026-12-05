@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-engineering-craft",
-  "version": "0.1.3",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Engineering-craft methodology as an in-DSH workflow suite: stage gates, handoff artifacts, project memory, and a strict six-role subagent pipeline.",
@@ -22,6 +22,8 @@
     "memory.js",
     "active-root.js",
     "metrics.js",
+    "remote-fs.js",
+    "fs-backend.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
@@ -32,7 +34,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check gate-service.js && node --check ec-path.js && node --check rules.js && node --check tools.js && node --check command.js && node --check artifacts.js && node --check memory.js && node --check active-root.js && node --check metrics.js",
+    "check": "node --check index.js && node --check client.js && node --check gate-service.js && node --check ec-path.js && node --check rules.js && node --check tools.js && node --check command.js && node --check artifacts.js && node --check memory.js && node --check active-root.js && node --check metrics.js && node --check remote-fs.js && node --check fs-backend.js",
     "test": "node --test tests/*.test.js"
   },
   "dsh": {

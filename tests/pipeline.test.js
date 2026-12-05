@@ -33,7 +33,7 @@ describe('交接物落盘 → 门放行 集成链路（产物落 tmp/）', () =>
     const afterCreate = await byName.ec_stage.execute({ mode: 'query', projectRoot: root })
     assert.equal(afterCreate.ok, true)
     assert.ok(!afterCreate.missingArtifacts.includes('prd'), 'create 后 missingArtifacts 不应再含 prd')
-    assert.equal(ecGate.read(root).artifacts.prd, created.path)
+    assert.equal((await ecGate.read(root)).artifacts.prd, created.path)
 
     const confirmed = await byName.ec_stage.execute({
       mode: 'confirm-gate', gate: 'G1', userConfirmed: true, projectRoot: root,
@@ -45,7 +45,7 @@ describe('交接物落盘 → 门放行 集成链路（产物落 tmp/）', () =>
 
   test('validate PRD 幂等登记指针（已落盘但未登记时补登）', async () => {
     const root = freshRoot()
-    ecGate.write(ecGate.read(root)) // 先有 state 文件（清掉指针）
+    await ecGate.write(await ecGate.read(root)) // 先有 state 文件（清掉指针）
     const p = artifactPath(root, 'PRD.md')
     mkdirSync(join(root, ARTIFACTS_DIR), { recursive: true })
     writeFileSync(p, '# PRD\n')
@@ -53,12 +53,12 @@ describe('交接物落盘 → 门放行 集成链路（产物落 tmp/）', () =>
     const validated = await byName.ec_artifact.execute({ action: 'validate', kind: 'prd', path: p, projectRoot: root })
     assert.equal(validated.ok, true)
     assert.equal(validated.status, 'invalid') // 模板字段不全，结构校验不合格
-    assert.equal(ecGate.read(root).artifacts.prd, p, 'validate 也应补齐指针登记')
+    assert.equal((await ecGate.read(root)).artifacts.prd, p, 'validate 也应补齐指针登记')
   })
 
-  test('显式 path 传项目根 → 拒绝（ARTIFACT_OUTSIDE_TMP，不散落）', () => {
+  test('显式 path 传项目根 → 拒绝（ARTIFACT_OUTSIDE_TMP，不散落）', async () => {
     const root = normalizeProjectRoot(freshRoot())
-    const r = artifactAction({ action: 'create', kind: 'prd', path: join(root, 'PRD.md'), projectRoot: root })
+    const r = await artifactAction({ action: 'create', kind: 'prd', path: join(root, 'PRD.md'), projectRoot: root })
     assert.equal(r.ok, false)
     assert.equal(r.error.code, 'ARTIFACT_OUTSIDE_TMP')
     assert.ok(!existsSync(join(root, 'PRD.md')), '不得在项目根落产物')
@@ -96,7 +96,7 @@ describe('交接物落盘 → 门放行 集成链路（产物落 tmp/）', () =>
       const r = await byName.ec_artifact.execute({ action: 'create', kind, projectRoot: root })
       assert.equal(r.ok, true, `${kind}: ${JSON.stringify(r.error)}`)
     }
-    const state = ecGate.read(root)
+    const state = await ecGate.read(root)
     for (const key of ['prd', 'adr', 'contract', 'plan', 'testReport', 'brief', 'findings']) {
       assert.ok(state.artifacts[key], `${key} 指针应已登记`)
     }
@@ -108,18 +108,18 @@ describe('交接物落盘 → 门放行 集成链路（产物落 tmp/）', () =>
   test('F-05：handoffs 用 role 键——create prd 点亮 product，adr+contract 点亮 architect', async () => {
     const root = freshRoot()
     await byName.ec_artifact.execute({ action: 'create', kind: 'prd', projectRoot: root })
-    const afterPrd = ecGate.read(root)
+    const afterPrd = await ecGate.read(root)
     assert.ok(afterPrd.pipeline.handoffs.product, 'prd 落盘应点亮 pipeline.handoffs.product')
     assert.equal(afterPrd.pipeline.handoffs.prd, undefined, '不应再写 artifact 键（键空间错位）')
 
     await byName.ec_artifact.execute({ action: 'create', kind: 'adr', projectRoot: root })
     await byName.ec_artifact.execute({ action: 'create', kind: 'contract', projectRoot: root })
-    const afterArchitect = ecGate.read(root)
+    const afterArchitect = await ecGate.read(root)
     assert.ok(afterArchitect.pipeline.handoffs.architect, 'adr+contract 落盘应点亮 pipeline.handoffs.architect')
 
     // 幂等：重复登记同一 role 不应清空已有指针；后一个产物（contract）覆盖为自身路径是允许的。
     const again = await byName.ec_artifact.execute({ action: 'create', kind: 'adr', projectRoot: root })
-    const afterAgain = ecGate.read(root)
+    const afterAgain = await ecGate.read(root)
     assert.equal(afterAgain.pipeline.handoffs.architect, again.path)
     assert.ok(afterAgain.pipeline.handoffs.product, '重登记 architect 不应抹掉 product')
   })
