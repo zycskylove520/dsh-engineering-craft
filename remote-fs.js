@@ -163,8 +163,17 @@ export class RemoteFs {
       graceMs: 2000,
     })
     const { exitCode } = await handle.done
-    const stdout = handle.collected?.stdout ? String(handle.collected.stdout.readFrom(0) ?? '') : ''
-    const stderr = handle.collected?.stderr ? String(handle.collected.stderr.readFrom(0) ?? '') : ''
+    // DSH 契约：readFrom(0) 返回 { text, nextOffset, lossy, spillPath? }，正文在 .text。
+    // 直接 String(...) 会得到 "[object Object]"（实测远程目录判断全错）。
+    // 同时兼容裸字符串（测试里的 mock）。
+    const read = (r) => {
+      if (!r) return ''
+      const v = r.readFrom(0)
+      if (v && typeof v === 'object' && 'text' in v) return String(v.text ?? '')
+      return String(v ?? '')
+    }
+    const stdout = read(handle.collected?.stdout)
+    const stderr = read(handle.collected?.stderr)
     return { stdout, stderr, success: exitCode === 0 }
   }
 

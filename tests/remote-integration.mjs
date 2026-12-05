@@ -23,9 +23,10 @@ function mockSubprocess() {
         .catch((e) => { collected.stdout = e.stdout ?? ''; collected.stderr = e.stderr ?? String(e.message); return { exitCode: 1 } })
       return {
         done,
+        // DSH 契约：readFrom(0) 返回 { text, nextOffset, lossy }
         collected: {
-          stdout: { readFrom: () => collected.stdout },
-          stderr: { readFrom: () => collected.stderr },
+          stdout: { readFrom: () => ({ text: collected.stdout, nextOffset: collected.stdout.length, lossy: false }) },
+          stderr: { readFrom: () => ({ text: collected.stderr, nextOffset: collected.stderr.length, lossy: false }) },
         },
       }
     },
