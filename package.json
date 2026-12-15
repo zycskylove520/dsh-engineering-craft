@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-engineering-craft",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
-  "description": "Engineering-craft methodology as an in-DSH workflow suite: stage gates, handoff artifacts, project memory, and a strict six-role subagent pipeline.",
+  "description": "Drives AI through a six-role engineering pipeline (product to architecture to dev to test to review to ops), with a stage gate and handoff artifacts at every step. Project memory persists locally or on remote servers over SSH/ADB, so a fresh session resumes exactly where the last one left off without re-explaining the project.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
