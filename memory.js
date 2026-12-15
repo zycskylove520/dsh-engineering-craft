@@ -16,6 +16,7 @@ import { dirnameFor, joinFor } from './ec-path.js'
 import {
   backendReadFile, backendWriteFile, backendExists, backendIsDirectory,
   backendReadDir, backendMkdir, backendRm, backendFor,
+  suspiciousLocalRootWarning,
 } from './fs-backend.js'
 
 /** 记忆根目录名与冲突降级目录名。 */
@@ -231,6 +232,11 @@ async function memoryTargetOf(projectRoot, layer, file) {
     fallback = true
     avail = fallbackAvail
     if (avail === 'unavailable') blocked = true
+    // 不再静默降级：agent/用户能看见记忆落到了降级目录，而非主目录。
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[engineering-craft] 主记忆目录 ${joinFor(root, MEMORY_DIR_NAME)} 不可用（缺 ${OWNER_MARKER} 标记或被占用），`
+        + `已降级到 ${fallbackDir}；如需写回主目录，请先清理冲突并 init 建标记。`)
+    }
   }
   let rel
   if (ROOT_LAYER_FILE[layer]) rel = ROOT_LAYER_FILE[layer]
@@ -449,7 +455,7 @@ function splitEntries(lines) {
  *         file?: string, content?: string, query?: string}} args 入参
  * @returns {object} Result（成功带 ok:true 与各能力字段；失败带 ok:false,error）
  */
-export async function memoryAction(args) {
+async function memoryActionImpl(args) {
   const action = String(args?.action ?? '')
   const projectRoot = args.projectRoot ?? process.cwd()
   const rootSafe = safePathWithin(projectRoot, projectRoot)
@@ -469,6 +475,11 @@ export async function memoryAction(args) {
     if (await dirAvailability(rootSafe, primary) === 'unavailable') {
       dir = joinFor(rootSafe, MEMORY_FALLBACK_DIR_NAME)
       fallback = true
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn(`[engineering-craft] init：主记忆目录 ${primary} 不可用（缺 ${OWNER_MARKER} 标记或被占用），`
+          + `已降级到 ${dir}；` + (await dirAvailability(rootSafe, dir) === 'available'
+            ? '将复用降级目录。' : '将新建降级目录。'))
+      }
       if (await dirAvailability(rootSafe, dir) === 'unavailable') {
         return { ok: false, error: ecError('STORAGE_BLOCKED',
           '主记忆目录与降级目录均被占用或无所有权标记，拒绝写入', { primary, fallbackDir: dir }) }
@@ -901,4 +912,19 @@ export async function memoryAction(args) {
   }
 
   return { ok: false, error: ecError('INVALID_INPUT', `未知 memory action ${action}`, { action }) }
+}
+
+/**
+ * memoryAction 的统一出口：在结果上附加「疑似远端却传裸路径」警告，
+ * 让 agent 在工具输出里直接看到，避免静默把记忆写到本机。
+ * 失败结果也带 warning——错误往往正是落错位置引起的。
+ */
+export async function memoryAction(args) {
+  const warning = suspiciousLocalRootWarning(args?.projectRoot)
+  const result = await memoryActionImpl(args)
+  if (warning && result && typeof result === 'object') {
+    result.rootWarning = warning
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') console.warn(`[engineering-craft] ${warning}`)
+  }
+  return result
 }

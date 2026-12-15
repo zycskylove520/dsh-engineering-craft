@@ -397,12 +397,20 @@ export function apply(ctx, config) {
               }
             }
           } catch { /* 注册表不可用 → 返回空，面板显示"未检测到项目根"，不崩 */ }
-          return sendJson(res, 200, { ok: true, session: sid, workspace })
+          // 同时带回已确认工程根标签（可能是 @别名:/远端路径）。面板优先用它，
+          // 否则本地 workspace.path 会把远端工程的卡片读成本机空状态（一直显示产品岗）。
+          return sendJson(res, 200, { ok: true, session: sid, workspace, activeRoot: readActiveRoot() })
+        }
+        // 已确认工程根（/ec use 持久化的标签，含远端 @别名:/路径）。面板挂载时拉取，
+        // 作为最高优先级的 projectRoot——systemPrompt 已用它，面板此前没有，导致远端卡片失效。
+        if (req.method === 'GET' && url.pathname === '/api/engineering-craft/active-root') {
+          return sendJson(res, 200, { ok: true, projectRoot: readActiveRoot() })
         }
         if (req.method === 'GET' && url.pathname === '/api/engineering-craft/state') {
           const input = url.searchParams.get('projectRoot')
-          const root = resolveRoot(input)
-          if (!root) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_INPUT', message: 'projectRoot 是空标签或未传' } })
+          // 缺省兜底：面板没带 root 时用已确认工程根，避免拿不到远端标签而读本机空状态。
+          const root = resolveRoot(input || readActiveRoot())
+          if (!root) return sendJson(res, 400, { ok: false, error: { code: 'INVALID_INPUT', message: 'projectRoot 是空标签或未传，且无已确认工程根' } })
           const state = await ecGate.read(root)
           const next = await ecGate.nextRole(root)
           return sendJson(res, 200, {

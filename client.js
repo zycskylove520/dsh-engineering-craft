@@ -151,11 +151,20 @@ window.__ModuleLoader__.load({
     // conversation.view tab 组件拿不到 projectRoot；由 conversation.input.left 探针按 sessionId
     // 问宿主 /api/engineering-craft/workspace 得到根，存这里并通知面板刷新（same-session 上下文）。
     let sessionRoot = null
+    // 已确认工程根（/ec use 持久化的标签，可能是 @别名:/远端路径）。比 sessionRoot
+    // 更可信：sessionRoot 来自本机 workspaceRegistry，遇到远端工程会读成本机空状态。
+    let confirmedRoot = null
     const rootSubs = new Set()
+    const notifyRoots = () => { for (const fn of rootSubs) { try { fn() } catch { /* 单个订阅者失败不影响其它 */ } } }
     const setSessionRoot = (p) => {
       if (typeof p !== 'string' || !p.trim() || p === sessionRoot) return
       sessionRoot = p.trim()
-      for (const fn of rootSubs) { try { fn() } catch { /* 单个订阅者失败不影响其它 */ } }
+      notifyRoots()
+    }
+    const setConfirmedRoot = (p) => {
+      if (typeof p !== 'string' || !p.trim() || p === confirmedRoot) return
+      confirmedRoot = p.trim()
+      notifyRoots()
     }
 
     /**
@@ -175,9 +184,12 @@ window.__ModuleLoader__.load({
       return seat?.translate ?? fallbackTranslate
     }
 
-    /** 从各种来源猜 projectRoot；取不到返回 null（面板显示提示，不崩）。 */
+    /** 从各种来源猜 projectRoot；取不到返回 null（面板显示提示，不崩）。
+     *  已确认工程根（confirmedRoot，来自 /ec use）优先——它是唯一可能带 @别名: 远端标签的来源；
+     *  其余候选（本机 workspace / boot）遇到远端工程会拿到本机路径，读成空状态卡在产品岗。 */
     function guessProjectRoot(props) {
       const candidates = [
+        confirmedRoot,
         props?.projectRoot,
         sessionRoot,
         window.__DSH_BOOT__?.workspace,
@@ -430,6 +442,16 @@ window.__ModuleLoader__.load({
         return () => rootSubs.delete(fn)
       }, [])
 
+      // 挂载时拉取已确认工程根（/ec use 持久化的标签，可能是 @别名:/远端路径）。
+      // 这是面板知道"当前工程在远程"的唯一来源；拿到后触发重取卡片阶段。
+      useEffect(() => {
+        let alive = true
+        api('/api/engineering-craft/active-root').then((r) => {
+          if (alive && r?.ok && r?.projectRoot) setConfirmedRoot(r.projectRoot)
+        })
+        return () => { alive = false }
+      }, [])
+
       useEffect(() => {
         let alive = true
         if (!root) { setError(t('panel.noProject')); return () => { alive = false } }
@@ -649,7 +671,10 @@ window.__ModuleLoader__.load({
         if (!sessionId) return
         let alive = true
         api(`/api/engineering-craft/workspace?session=${encodeURIComponent(sessionId)}`).then((r) => {
-          if (alive && r?.ok && r?.workspace?.path) setSessionRoot(r.workspace.path)
+          if (!alive || !r?.ok) return
+          // 已确认工程根优先（可能是远端标签），本机 workspace.path 仅作兜底。
+          if (r?.activeRoot) setConfirmedRoot(r.activeRoot)
+          if (r?.workspace?.path) setSessionRoot(r.workspace.path)
         })
         return () => { alive = false }
       }, [sessionId])

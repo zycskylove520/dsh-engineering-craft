@@ -76,7 +76,7 @@ export const ecStageTool = {
         additionalProperties: false,
         description: '形态 B 收益门阈值',
       },
-      projectRoot: { type: 'string', description: '项目根路径标签（本机或远端均可，如 /remote/path/to/Project）；不做存在性校验，缺省用当前工作目录' },
+      projectRoot: { type: 'string', description: '项目根路径标签：本机用绝对路径（如 /home/me/proj 或 C:\\work\\proj）；远端服务器必须写成 @ssh别名:/绝对路径（如 @T4服务器:/yitu/zyc/proj；安卓用 @adb:序列号:/路径）。裸 POSIX 路径（如 /yitu/zyc/proj）一律按本机路径处理，不会连远端——若工程在远程却传裸路径，记忆会静默落到本机盘符，务必带 @别名: 前缀。缺省用当前工作目录' },
     },
     // FIX-required-default：mode 有 default='query'，不再列 required——否则 execute 的
     // args.mode ?? 'query' 兜底永远不生效，省略 mode 的调用在 schema 层就被拒。
@@ -174,7 +174,7 @@ export const ecArtifactTool = {
       action: { type: 'string', enum: ['create', 'validate'], description: 'create=写模板；validate=只读校验' },
       kind: { type: 'string', enum: ['prd', 'adr', 'contract', 'plan', 'brief', 'release', 'testReport', 'findings', 'progress'] },
       path: { type: 'string', description: '目标路径（省略则落 .project_memory/tmp/<文件名>）；必须落在 .project_memory/tmp/ 内——落在项目根外返回 PATH_OUT_OF_ROOT，落在项目根内但 tmp 外返回 ARTIFACT_OUTSIDE_TMP' },
-      projectRoot: { type: 'string', description: '项目根路径标签（本机或远端均可，如 /remote/path/to/Project）；不做存在性校验，缺省用当前工作目录' },
+      projectRoot: { type: 'string', description: '项目根路径标签：本机用绝对路径（如 /home/me/proj 或 C:\\work\\proj）；远端服务器必须写成 @ssh别名:/绝对路径（如 @T4服务器:/yitu/zyc/proj；安卓用 @adb:序列号:/路径）。裸 POSIX 路径（如 /yitu/zyc/proj）一律按本机路径处理，不会连远端——若工程在远程却传裸路径，记忆会静默落到本机盘符，务必带 @别名: 前缀。缺省用当前工作目录' },
     },
     required: ['action', 'kind'],
     additionalProperties: false,
@@ -211,7 +211,7 @@ export const ecMemoryTool = {
         type: 'string', enum: ['init', 'write', 'query', 'recall', 'audit', 'patch'],
         description: 'init=建骨架（6目录+3根文件+标记+tmp，职责目录各建 overview.md 桩）；write=写规范（职责目录五件套校验+内容软警告：清单式/纯行号证据/插件实现幻觉/overview 过大；tmp 与 3 根文件免校验自由文本；file 参数指定主题文件名，职责目录按主题分篇，overview 只留总览）；query=按需读；recall=检索套用（字面整句优先，零命中分词/二元组回退，按相关性排序返回 id/kind/matchMode）；audit=建库自检并给 qualityScore（RULE占比/配方覆盖/证据模式/清单式/幻觉/PLAN/单篇堆积，≥60 合格；init 的 overview 桩已豁免 no-five-part-entries）；patch=按 id 改一条（content 或 status）',
       },
-      projectRoot: { type: 'string', description: '项目根路径标签（本机或远端均可，如 /remote/path/to/Project）；不做存在性校验，缺省用当前工作目录' },
+      projectRoot: { type: 'string', description: '项目根路径标签：本机用绝对路径（如 /home/me/proj 或 C:\\work\\proj）；远端服务器必须写成 @ssh别名:/绝对路径（如 @T4服务器:/yitu/zyc/proj；安卓用 @adb:序列号:/路径）。裸 POSIX 路径（如 /yitu/zyc/proj）一律按本机路径处理，不会连远端——若工程在远程却传裸路径，记忆会静默落到本机盘符，务必带 @别名: 前缀。缺省用当前工作目录' },
       layer: {
         type: 'string',
         enum: ['index', 'status', 'open-questions', 'architecture', 'conventions', 'api-contracts', 'data-model', 'testing', 'build', 'tmp'],
@@ -256,7 +256,7 @@ export const ecGateMetricsTool = {
       missing: { type: 'string', description: 'record 时：缺什么（六字段之一）' },
       disposition: { type: 'string', description: 'record 时：处置（六字段之一）' },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: 'list 时最多返回条数' },
-      projectRoot: { type: 'string', description: '项目根路径标签（本机或远端均可，如 /remote/path/to/Project）；不做存在性校验，缺省用当前工作目录' },
+      projectRoot: { type: 'string', description: '项目根路径标签：本机用绝对路径（如 /home/me/proj 或 C:\\work\\proj）；远端服务器必须写成 @ssh别名:/绝对路径（如 @T4服务器:/yitu/zyc/proj；安卓用 @adb:序列号:/路径）。裸 POSIX 路径（如 /yitu/zyc/proj）一律按本机路径处理，不会连远端——若工程在远程却传裸路径，记忆会静默落到本机盘符，务必带 @别名: 前缀。缺省用当前工作目录' },
     },
     // FIX-required-default：action 有 default='list'，不列 required，省略时 execute 兜底生效。
     // removals: required: ['action']

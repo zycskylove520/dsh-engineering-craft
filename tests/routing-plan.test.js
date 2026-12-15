@@ -12,10 +12,10 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import EcGate, { statePathOf } from '../gate-service.js'
+import EcGate, { statePathOf, resolveAllowedRoot } from '../gate-service.js'
 import { ECO_TOOLS } from '../tools.js'
 import { runEcCommand } from '../command.js'
-import { writeActiveRoot, clearActiveRoot } from '../active-root.js'
+import { writeActiveRoot, clearActiveRoot, readActiveRoot } from '../active-root.js'
 
 const byName = Object.fromEntries(ECO_TOOLS.map((t) => [t.name, t]))
 const madeRoots = []
@@ -135,5 +135,22 @@ describe('需求2：state.plan 写入口', () => {
     const prompt = new EcGate().promptSection(root)
     assert.ok(/PLAN 单元同步/.test(prompt), prompt)
     assert.ok(/ec_stage\(mode="plan"/.test(prompt), `缺 mode=plan 指引：${prompt}`)
+  })
+})
+
+describe('需求3：已确认工程根（active-root）支持远端标签，供面板读真实阶段', () => {
+  test('远端 @别名:/路径 标签经 resolveAllowedRoot 原样保留（不被拼到本机 cwd）', () => {
+    const remote = '@T4服务器:/yitu/zyc/ai-dataset'
+    assert.equal(resolveAllowedRoot(remote), remote)
+  })
+
+  test('/ec use 写入远端标签后 readActiveRoot 读回同一标签（面板据此读远端 state）', () => {
+    const cwd = freshRoot()
+    const remote = '@T4服务器:/yitu/zyc/ai-dataset'
+    const w = writeActiveRoot(remote, cwd)
+    assert.equal(w.ok, true, JSON.stringify(w.error))
+    assert.equal(w.root, remote)
+    assert.equal(readActiveRoot(cwd), remote, '读回必须是远端标签，不能是本机路径')
+    clearActiveRoot(cwd)
   })
 })

@@ -82,6 +82,19 @@ describe('P0-1 记忆目录结构 · init 建 6 职责目录 + 3 根文件 + tmp
   })
 })
 
+describe('远端落盘防坑 · 裸 POSIX 路径告警', () => {
+  test('裸 POSIX 路径（本机不存在）调 memoryAction → 返回 rootWarning，提示 @别名: 写法', async () => {
+    // 用一个几乎不可能在本机存在的 POSIX 根，模拟"工程其实在远程却传了裸路径"。
+    const r = await memoryAction({ action: 'recall', projectRoot: '/yitu/zyc/ai-dataset', query: 'anything' })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.ok(r.rootWarning, '应带 rootWarning')
+    assert.match(r.rootWarning, /@ssh别名:\/yitu\/zyc\/ai-dataset/)
+  })
+
+  // 「@别名: 远程标签不告警」由 remote-fs.test.js 的 suspiciousLocalRootWarning 测试覆盖；
+  // 此处不重复，也不发起真实远程 I/O（无 subprocess mock 时会抛）。
+})
+
 describe('P0-2 所有权标记 · 无标记目录拒写 + 冲突降级', () => {
   test('已存在无标记 .project_memory 目录：write 降级到 .project_memory_engineer，绝不写进别人目录', async () => {
     const root = freshRoot()

@@ -12,6 +12,7 @@
  */
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import os from 'node:os'
 import {
   parseRemoteRoot,
   isRemoteRoot,
@@ -21,6 +22,7 @@ import {
   normalizeRemotePath,
   REMOTE_SCHEMES,
 } from '../remote-fs.js'
+import { suspiciousLocalRootWarning } from '../fs-backend.js'
 
 describe('remote-fs 标签解析', () => {
   test('@别名:/posix/path 解析为 ssh 驱动', () => {
@@ -94,5 +96,32 @@ describe('remote-fs 命令拼装（防 shell 注入）', () => {
     const q = (s) => `'${s}'`
     assert.ok(cmd.startsWith('adb -s '))
     assert.ok(cmd.includes(q('/data/a b')))
+  })
+})
+
+describe('suspiciousLocalRootWarning · 裸 POSIX 路径疑似远端检测', () => {
+  test('裸 POSIX 绝对路径 + 本机不存在 → 告警给出 @别名: 正确写法', () => {
+    const w = suspiciousLocalRootWarning('/yitu/zyc/ai-dataset')
+    assert.ok(w, '应告警')
+    assert.match(w, /@ssh别名:\/yitu\/zyc\/ai-dataset/, '告警须给出正确标签写法')
+    assert.match(w, /本机/, '告警须点明会被当本机路径')
+  })
+
+  test('远程标签不告警', () => {
+    assert.equal(suspiciousLocalRootWarning('@T4服务器:/yitu/zyc/ai-dataset'), null)
+  })
+
+  test('Windows 盘符路径不告警', () => {
+    assert.equal(suspiciousLocalRootWarning('C:\\work\\proj'), null)
+  })
+
+  test('本机确实存在的 POSIX 路径不告警', () => {
+    const w = suspiciousLocalRootWarning(os.tmpdir())
+    assert.equal(w, null, `${os.tmpdir()} 本机存在，不该告警`)
+  })
+
+  test('相对路径与非字符串不告警', () => {
+    assert.equal(suspiciousLocalRootWarning('relative/path'), null)
+    assert.equal(suspiciousLocalRootWarning(undefined), null)
   })
 })

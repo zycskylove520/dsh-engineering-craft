@@ -9,6 +9,7 @@
  * projectRoot 标签形态（本地是宿主路径，远程是 POSIX 路径）。
  */
 import * as fs from 'node:fs/promises'
+import { existsSync as fsExistsSync } from 'node:fs'
 import { parseRemoteRoot, RemoteFs } from './remote-fs.js'
 
 /** 运行期注入的远程环境（由 index.js apply 设置）：DSH 原生 subprocess 服务。 */
@@ -29,6 +30,32 @@ export function backendFor(projectRoot) {
   if (!parsed) return { remote: false, root: projectRoot, rf: null }
   const rf = new RemoteFs(parsed, { subprocess: runtime.subprocess })
   return { remote: true, root: parsed.remotePath, rf }
+}
+
+/**
+ * 疑似「工程其实在远程、却传了裸 POSIX 路径」的检测（防静默落错盘）。
+ *
+ * 背景：远程标签必须写 `@别名:/绝对路径`，裸 `/yitu/...` 按设计是本机路径，
+ * 会经 node:fs 落到宿主机盘符（Windows 上是 E:\yitu\...）。AI 常把远端路径
+ * 直接当 projectRoot 传，结果记忆没写进服务器却以为写进去了。
+ * 这里在「本机 POSIX 绝对路径 + 本机根本不存在该目录」时给出警告——此时
+ * 极可能是想连远端却漏了 @别名:。只提示、不阻断：用户也可能真想在本机新建
+ * 一个尚不存在的目录。
+ *
+ * @param {string} projectRoot 项目根标签
+ * @returns {string|null} 警告文本；无需警告返回 null
+ */
+export function suspiciousLocalRootWarning(projectRoot) {
+  if (typeof projectRoot !== 'string') return null
+  const s = projectRoot.trim()
+  // 远程标签、Windows 盘符、非绝对路径都不告警。
+  if (parseRemoteRoot(s)) return null
+  if (!/^\//.test(s)) return null
+  // 本机确实存在这个 POSIX 路径 → 是正常本地工程，不告警。
+  try { if (fsExistsSync(s)) return null } catch { /* 判断不了就按不存在处理 */ }
+  return `projectRoot "${s}" 是裸 POSIX 绝对路径且本机不存在，当前按【本机路径】处理；`
+    + `若工程在远程服务器，请改传 @ssh别名:${s}（或 @adb:序列号:${s}），`
+    + `否则工程记忆会静默写到本机而非远程。`
 }
 
 /** 远端相对标签 root 的路径 → 绝对路径（POSIX join）。
