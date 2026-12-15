@@ -31,7 +31,8 @@
     "tests"
   ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": ">=0.1.2-rc.1"
   },
   "scripts": {
     "check": "node --check index.js && node --check client.js && node --check gate-service.js && node --check ec-path.js && node --check rules.js && node --check tools.js && node --check command.js && node --check artifacts.js && node --check memory.js && node --check active-root.js && node --check metrics.js && node --check remote-fs.js && node --check fs-backend.js",
@@ -51,7 +52,7 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.1+": "compatible"
+        "0.1.2-rc.1+": "compatible"
       }
     }
   }
